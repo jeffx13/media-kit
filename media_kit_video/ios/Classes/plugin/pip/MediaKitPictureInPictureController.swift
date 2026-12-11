@@ -40,6 +40,10 @@
     // ready for it to start from, without the cost of every frame.
     private var feeding: Bool = false
     private var lastEnqueue: CFTimeInterval = 0
+    // The last frame the player drew, put back on the layer while live
+    // frames stop (see holdLastPicture). enqueueQueue only.
+    private var lastPixelBuffer: CVPixelBuffer?
+    private var holdUntil: CFTimeInterval = 0
 
     init(
       hostView: UIView,
@@ -90,6 +94,7 @@
 
     @objc private func appDidEnterBackground() {
       wasInBackground = true
+      if isActive || startRequested { holdLastPicture() }
     }
 
     // Back in the app, the video is on its screen again. A window started
@@ -215,16 +220,12 @@
         guard let self = self else { return }
         let now = CACurrentMediaTime()
         if !self.feeding && now - self.lastEnqueue < 0.5 { return }
-        // An interruption (the app leaving the screen) stops the layer until
-        // it is flushed.
-        if self.displayLayer.status == .failed
-          || self.displayLayer.requiresFlushToResumeDecoding
-        {
-          self.displayLayer.flush()
+        guard self.show(retained) else { return }
+        let gap = now - self.lastEnqueue
+        if self.feeding && self.lastEnqueue > 0 && gap > 0.7 {
+          self.log("live video back after \(Int(gap * 1000)) ms without frames")
         }
-        guard self.displayLayer.isReadyForMoreMediaData else { return }
-        guard let sample = self.makeSampleBuffer(from: retained) else { return }
-        self.displayLayer.enqueue(sample)
+        self.lastPixelBuffer = retained
         self.lastEnqueue = now
         if !self.firstFrameEnqueued {
           self.firstFrameEnqueued = true
@@ -234,6 +235,52 @@
             }
           }
         }
+      }
+    }
+
+    // enqueueQueue only. Puts the frame on the layer, flushing it first when
+    // an interruption (the app leaving the screen) has stopped it.
+    @discardableResult
+    private func show(_ pixelBuffer: CVPixelBuffer) -> Bool {
+      if displayLayer.status == .failed
+        || displayLayer.requiresFlushToResumeDecoding
+      {
+        displayLayer.flush()
+      }
+      guard displayLayer.isReadyForMoreMediaData,
+        let sample = makeSampleBuffer(from: pixelBuffer)
+      else { return false }
+      displayLayer.enqueue(sample)
+      return true
+    }
+
+    // As the app leaves the screen iOS clears the layer, and live frames
+    // stop while the player swaps to drawing on the CPU and mpv brings the
+    // video back; for the next few seconds, whenever no live frame has come
+    // for a moment, the window shows the last one instead of black.
+    private func holdLastPicture() {
+      enqueueQueue.async { [weak self] in
+        guard let self = self else { return }
+        let start = self.holdUntil < CACurrentMediaTime()
+        self.holdUntil = CACurrentMediaTime() + 4
+        if start { self.reshowLastPicture() }
+      }
+    }
+
+    private func reshowLastPicture() {
+      let now = CACurrentMediaTime()
+      guard now < holdUntil else { return }
+      if now - lastEnqueue > 0.25, let last = lastPixelBuffer {
+        show(last)
+      }
+      enqueueQueue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+        self?.reshowLastPicture()
+      }
+    }
+
+    private func log(_ message: String) {
+      DispatchQueue.main.async { [weak self] in
+        self?.eventCallback(["event": "log", "message": message])
       }
     }
 
@@ -282,6 +329,7 @@
       _ controller: AVPictureInPictureController
     ) {
       setFeeding(true)
+      holdLastPicture()
       eventCallback(["event": "willStart"])
     }
 

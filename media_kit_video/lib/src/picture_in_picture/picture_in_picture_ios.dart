@@ -146,6 +146,8 @@ class PictureInPictureIOS implements PictureInPictureController {
             milliseconds: seconds is num ? (seconds * 1000).round() : 0,
           ),
         );
+      case 'log':
+        return PipLog(raw['message']?.toString() ?? '');
       default:
         return PipFailed('unknown_event:$name');
     }

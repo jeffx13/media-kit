@@ -211,6 +211,15 @@ public class VideoOutput: NSObject {
         if choice == "auto" {
           mpv_set_property_string(handle, "vid", "auto")
         }
+        // On a stream mpv brings the video back where its read-ahead is, with
+        // nothing to show until playback gets there, seconds later; an exact
+        // seek to where playback is brings it back at once, for a short
+        // pause of the sound.
+        if MPVHelpers.getString(handle, "seekable") == "yes",
+          let position = MPVHelpers.getString(handle, "time-pos")
+        {
+          mpv_command_string(handle, "seek \(position) absolute+exact")
+        }
       }
 
       // The new texture has no buffers yet: the next frame sizes them.
