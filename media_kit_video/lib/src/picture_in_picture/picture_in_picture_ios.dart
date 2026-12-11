@@ -76,6 +76,34 @@ class PictureInPictureIOS implements PictureInPictureController {
   }
 
   @override
+  Future<void> enter() async {
+    try {
+      await _method.invokeMethod<void>('enter');
+    } on MissingPluginException {
+      // no-op
+    }
+  }
+
+  @override
+  Future<void> setPlaybackState({
+    required Duration position,
+    required Duration duration,
+    required double rate,
+    required bool playing,
+  }) async {
+    try {
+      await _method.invokeMethod<void>('setPlaybackState', <String, dynamic>{
+        'position': position.inMilliseconds / 1000,
+        'duration': duration.inMilliseconds / 1000,
+        'rate': rate,
+        'playing': playing,
+      });
+    } on MissingPluginException {
+      // no-op
+    }
+  }
+
+  @override
   Future<void> setAutoEnter({required bool enabled}) async {
     try {
       await _method.invokeMethod<void>(
@@ -111,6 +139,13 @@ class PictureInPictureIOS implements PictureInPictureController {
         return PipFailed(raw['reason']?.toString() ?? 'unknown');
       case 'setPlaying':
         return PipSetPlaying(playing: raw['playing'] == true);
+      case 'skip':
+        final seconds = raw['seconds'];
+        return PipSkip(
+          Duration(
+            milliseconds: seconds is num ? (seconds * 1000).round() : 0,
+          ),
+        );
       default:
         return PipFailed('unknown_event:$name');
     }

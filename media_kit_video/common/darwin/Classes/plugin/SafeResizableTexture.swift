@@ -11,10 +11,34 @@ public class SafeResizableTexture:
   ResizableTextureProtocol
 {
   private let lock = NSRecursiveLock()
-  private let child: ResizableTextureProtocol
+  // Guards only the reference: copyPixelBuffer must not wait for a render.
+  private let childLock = NSLock()
+  private var _child: ResizableTextureProtocol
+
+  private var child: ResizableTextureProtocol {
+    childLock.lock()
+    defer { childLock.unlock() }
+    return _child
+  }
 
   init(_ child: ResizableTextureProtocol) {
-    self.child = child
+    self._child = child
+  }
+
+  // Puts the texture [make] returns, given the one it replaces, in that one's
+  // place, while no render or resize runs. The Flutter texture stays the
+  // same; the new one has no frame until it is resized and renders.
+  public func replaceChild(
+    _ make: (ResizableTextureProtocol) -> ResizableTextureProtocol
+  ) {
+    locked {
+      let old = child
+      let next = make(old)
+      next.onFrameRendered = old.onFrameRendered
+      childLock.lock()
+      _child = next
+      childLock.unlock()
+    }
   }
 
   public func resize(_ size: CGSize) {

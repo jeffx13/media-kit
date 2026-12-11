@@ -69,6 +69,29 @@
         }
         controllerBox = nil
         result(nil)
+      case "enter":
+        if #available(iOS 15.0, *),
+          let controller = controllerBox as? MediaKitPictureInPictureController
+        {
+          controller.enter()
+        }
+        result(nil)
+      case "setPlaybackState":
+        guard let args = call.arguments as? [String: Any] else {
+          result(FlutterError(code: "INVALID_ARGS", message: nil, details: nil))
+          return
+        }
+        if #available(iOS 15.0, *),
+          let controller = controllerBox as? MediaKitPictureInPictureController
+        {
+          controller.setPlaybackState(
+            position: (args["position"] as? NSNumber)?.doubleValue ?? 0,
+            duration: (args["duration"] as? NSNumber)?.doubleValue ?? 0,
+            rate: (args["rate"] as? NSNumber)?.doubleValue ?? 1,
+            playing: args["playing"] as? Bool ?? false
+          )
+        }
+        result(nil)
       case "setAutoEnter":
         guard let args = call.arguments as? [String: Any],
           let enabled = args["enabled"] as? Bool

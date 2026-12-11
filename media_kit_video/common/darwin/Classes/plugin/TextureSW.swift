@@ -14,6 +14,7 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
     objects: [],
     skipCheckArgs: true
   )
+  private var disposed = false
 
   public var onFrameRendered: ((CVPixelBuffer) -> Void)?
 
@@ -26,12 +27,28 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
     super.init()
 
-    DispatchQueue.main.async {
-      self.initMPV()
+    // Made on the main thread, as when it replaces a hardware texture, it
+    // must have its renderer before it returns: one may render next.
+    if Thread.isMainThread {
+      initMPV()
+    } else {
+      DispatchQueue.main.async {
+        self.initMPV()
+      }
     }
   }
 
   deinit {
+    dispose()
+  }
+
+  // Frees mpv's renderer, before another is made for the player (mpv takes
+  // one at a time). Renders nothing afterwards.
+  public func dispose() {
+    if disposed {
+      return
+    }
+    disposed = true
     disposePixelBuffer()
     disposeMPV()
   }
@@ -46,6 +63,9 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   private func initMPV() {
+    if disposed {
+      return
+    }
     let api = UnsafeMutableRawPointer(
       mutating: (MPV_RENDER_API_TYPE_SW as NSString).utf8String
     )
@@ -71,12 +91,16 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   private func disposeMPV() {
+    if renderContext == nil {
+      return
+    }
     mpv_render_context_set_update_callback(renderContext, nil, nil)
     mpv_render_context_free(renderContext)
+    renderContext = nil
   }
 
   public func resize(_ size: CGSize) {
-    if size.width == 0 || size.height == 0 {
+    if disposed || size.width == 0 || size.height == 0 {
       return
     }
 
@@ -102,6 +126,9 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   public func render(_ size: CGSize) {
+    if disposed || renderContext == nil {
+      return
+    }
     let textureContext = textureContexts.nextAvailable()
     if textureContext == nil {
       return

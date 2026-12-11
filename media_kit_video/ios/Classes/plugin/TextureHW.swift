@@ -13,6 +13,7 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
     objects: [],
     skipCheckArgs: true
   )
+  private var disposed = false
 
   public var onFrameRendered: ((CVPixelBuffer) -> Void)?
 
@@ -31,9 +32,25 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   deinit {
+    dispose()
+  }
+
+  // Frees mpv's renderer and the GL objects, and waits for the GPU to finish:
+  // before another renderer is made for the player (mpv takes one at a time)
+  // and before the app is in the background, where iOS ends an app that uses
+  // OpenGL ES. Renders nothing afterwards.
+  public func dispose() {
+    if disposed {
+      return
+    }
+    disposed = true
     disposePixelBuffer()
     disposeMPV()
     OpenGLESHelpers.deleteTextureCache(textureCache)
+
+    EAGLContext.setCurrent(context)
+    glFinish()
+    EAGLContext.setCurrent(nil)
 
     // Deleting the context may cause potential RAM or VRAM memory leaks, as it
     // is used in the `deinit` method of the `TextureGLESContext`.
@@ -108,10 +125,11 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
     mpv_render_context_set_update_callback(renderContext, nil, nil)
     mpv_render_context_free(renderContext)
+    renderContext = nil
   }
 
   public func resize(_ size: CGSize) {
-    if size.width == 0 || size.height == 0 {
+    if disposed || size.width == 0 || size.height == 0 {
       return
     }
 
@@ -149,6 +167,9 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   public func render(_ size: CGSize) {
+    if disposed {
+      return
+    }
     let textureContext = textureContexts.nextAvailable()
     if textureContext == nil {
       return

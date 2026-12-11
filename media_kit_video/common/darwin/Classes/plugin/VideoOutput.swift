@@ -3,6 +3,9 @@
 #elseif canImport(FlutterMacOS)
   import FlutterMacOS
 #endif
+#if os(iOS)
+  import UIKit
+#endif
 
 // This class creates and manipulates the different types of FlutterTexture,
 // handles resizing, rendering calls, and notify Flutter when a new frame is
@@ -35,6 +38,10 @@ public class VideoOutput: NSObject {
   private var textureId: Int64 = -1
   private var currentSize: CGSize = CGSize.zero
   private var disposed: Bool = false
+  #if os(iOS)
+    // Whether mpv renders with OpenGL ES now: never in the background.
+    private var hardwareRendering = false
+  #endif
 
   init(
     handle: Int64,
@@ -97,6 +104,9 @@ public class VideoOutput: NSObject {
       )
     }
 
+    #if os(iOS)
+      hardwareRendering = enableHardwareAcceleration
+    #endif
     if enableHardwareAcceleration {
       texture = SafeResizableTexture(
         TextureHW(
@@ -130,8 +140,83 @@ public class VideoOutput: NSObject {
         return
       }
       that.registerTextureId()
+      #if os(iOS)
+        that.observeAppState()
+      #endif
     }
   }
+
+  #if os(iOS)
+    // Must be run on the main thread
+    private func observeAppState() {
+      if !hardwareRendering {
+        return
+      }
+      let center = NotificationCenter.default
+      center.addObserver(
+        self,
+        selector: #selector(appDidEnterBackground),
+        name: UIApplication.didEnterBackgroundNotification,
+        object: nil
+      )
+      center.addObserver(
+        self,
+        selector: #selector(appWillEnterForeground),
+        name: UIApplication.willEnterForegroundNotification,
+        object: nil
+      )
+    }
+
+    // iOS ends an app that uses OpenGL ES in the background, where
+    // picture-in-picture still wants frames: there mpv renders on the CPU.
+    // Swapped before this returns, while OpenGL ES is still allowed.
+    @objc private func appDidEnterBackground() {
+      setHardwareRendering(false)
+    }
+
+    @objc private func appWillEnterForeground() {
+      setHardwareRendering(true)
+    }
+
+    // Must be run on the main thread
+    private func setHardwareRendering(_ on: Bool) {
+      guard !disposed, on != hardwareRendering,
+        let texture = texture as? SafeResizableTexture
+      else {
+        return
+      }
+      hardwareRendering = on
+
+      // Freeing a renderer takes the video track away, so it is selected
+      // again once the new renderer is made; a choice left to mpv ("auto")
+      // is left to it again, which keeps the same track.
+      let track = MPVHelpers.getString(handle, "vid")
+      let choice = MPVHelpers.getString(handle, "options/vid")
+      let update: () -> Void = { [weak self] in
+        self?.updateCallback()
+      }
+      texture.replaceChild { old in
+        // mpv takes one renderer at a time: the old one goes first
+        (old as? TextureHW)?.dispose()
+        (old as? TextureSW)?.dispose()
+        return on
+          ? TextureHW(handle: handle, updateCallback: update)
+          : TextureSW(handle: handle, updateCallback: update)
+      }
+      if let track = track, track != "no" {
+        mpv_set_property_string(handle, "vid", track)
+        if choice == "auto" {
+          mpv_set_property_string(handle, "vid", "auto")
+        }
+      }
+
+      // The new texture has no buffers yet: the next frame sizes them.
+      worker.enqueue {
+        self.currentSize = CGSize.zero
+        self._updateCallback()
+      }
+    }
+  #endif
 
   // Must be run on the main thread
   private func registerTextureId() {

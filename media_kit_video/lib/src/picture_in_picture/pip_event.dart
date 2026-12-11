@@ -59,3 +59,11 @@ class PipSetPlaying extends PipEvent {
 
   final bool playing;
 }
+
+/// Emitted when a skip button of the Picture-in-Picture window is tapped,
+/// asking to move by [offset], negative for back.
+class PipSkip extends PipEvent {
+  const PipSkip(this.offset);
+
+  final Duration offset;
+}
