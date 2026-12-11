@@ -204,6 +204,9 @@ public class VideoOutput: NSObject {
           : TextureSW(handle: handle, updateCallback: update)
       }
       if let track = track, track != "no" {
+        // off first: were the track still marked selected, the same track
+        // again would be no change to mpv, and the video would stay off
+        mpv_set_property_string(handle, "vid", "no")
         mpv_set_property_string(handle, "vid", track)
         if choice == "auto" {
           mpv_set_property_string(handle, "vid", "auto")
