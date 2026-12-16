@@ -34,6 +34,8 @@
     private var firstFrameEnqueued: Bool = false
     private var startAttempts: Int = 0
     private var didRestoreInterface: Bool = false
+    // Closed by the app, back on the screen, and not by the viewer.
+    private var closedByReturn: Bool = false
     private var wasInBackground: Bool = false
     // Read and written on enqueueQueue only. While the window shows, or is
     // about to, every frame goes to it; else one now and then keeps a picture
@@ -41,8 +43,8 @@
     private var feeding: Bool = false
     private var lastEnqueue: CFTimeInterval = 0
     private var lastSize: CGSize = .zero
-    // The last frame the player drew, put back on the layer while live
-    // frames stop (see holdLastPicture). enqueueQueue only.
+    // The last frame the player drew, put back on the layer when iOS clears
+    // it (see holdLastPicture). enqueueQueue only.
     private var lastPixelBuffer: CVPixelBuffer?
     private var holdUntil: CFTimeInterval = 0
 
@@ -124,6 +126,7 @@
       guard back, let controller = pipController,
         controller.isPictureInPictureActive
       else { return }
+      closedByReturn = true
       DispatchQueue.main.async {
         controller.stopPictureInPicture()
       }
@@ -282,9 +285,9 @@
       return true
     }
 
-    // As the app leaves the screen iOS clears the layer, and live frames
-    // stop for a moment while the player swaps to drawing on the CPU; for the
-    // next few seconds the window shows the last one then, instead of black.
+    // As the app leaves the screen iOS clears the layer. For the next few
+    // seconds the window shows the last picture then, instead of black, until
+    // the next frame comes: when paused, or with a slow video, that is late.
     private func holdLastPicture() {
       enqueueQueue.async { [weak self] in
         guard let self = self else { return }
@@ -389,12 +392,9 @@
     func pictureInPictureControllerWillStartPictureInPicture(
       _ controller: AVPictureInPictureController
     ) {
+      closedByReturn = false
       setFeeding(true)
       holdLastPicture()
-      // Started from inside the app, the app stays on the screen.
-      if UIApplication.shared.applicationState != .active, let handle = handle {
-        outputManager.videoOutput(forHandle: handle)?.appLeaves()
-      }
       eventCallback(["event": "willStart"])
     }
 
@@ -424,7 +424,7 @@
     ) {
       setFeeding(false)
       startRequested = false
-      if didRestoreInterface {
+      if didRestoreInterface || closedByReturn {
         eventCallback(["event": "didStop"])
       } else {
         eventCallback(["event": "closed"])

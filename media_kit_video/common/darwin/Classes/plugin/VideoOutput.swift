@@ -39,9 +39,6 @@ public class VideoOutput: NSObject {
   private var currentSize: CGSize = CGSize.zero
   private var disposed: Bool = false
   #if os(iOS)
-    // Whether mpv renders with OpenGL ES now: never in the background. Once
-    // the app's state is observed, read and written on rendererQueue only.
-    private var hardwareRendering = false
     private let rendererQueue = DispatchQueue(
       label: "com.alexmercerind.media_kit_video.renderer",
       qos: .userInteractive
@@ -109,9 +106,6 @@ public class VideoOutput: NSObject {
       )
     }
 
-    #if os(iOS)
-      hardwareRendering = enableHardwareAcceleration
-    #endif
     if enableHardwareAcceleration {
       texture = SafeResizableTexture(
         TextureHW(
@@ -146,7 +140,9 @@ public class VideoOutput: NSObject {
       }
       that.registerTextureId()
       #if os(iOS)
-        that.observeAppState()
+        if enableHardwareAcceleration {
+          that.observeAppState()
+        }
       #endif
     }
   }
@@ -154,9 +150,6 @@ public class VideoOutput: NSObject {
   #if os(iOS)
     // Must be run on the main thread
     private func observeAppState() {
-      if !hardwareRendering {
-        return
-      }
       let center = NotificationCenter.default
       center.addObserver(
         self,
@@ -178,54 +171,17 @@ public class VideoOutput: NSObject {
     }
 
     // iOS ends an app that uses OpenGL ES in the background, where
-    // picture-in-picture still wants frames: there mpv renders on the CPU.
-    // Swapped before this returns, while OpenGL ES is still allowed.
+    // picture-in-picture still wants frames. It may be used until this returns.
     @objc private func appDidEnterBackground() {
-      rendererQueue.sync { self.setHardwareRendering(false) }
+      rendererQueue.sync { self.setAway(true) }
     }
 
     @objc private func appReturns() {
-      rendererQueue.async { self.setHardwareRendering(true) }
+      rendererQueue.async { self.setAway(false) }
     }
 
-    // For picture-in-picture, which opens as the app leaves: swapped while its
-    // window moves into place. In the background it takes longer: the main
-    // thread, held up, keeps the frames mpv waits for from being drawn.
-    public func appLeaves() {
-      rendererQueue.async { self.setHardwareRendering(false) }
-    }
-
-    // Must be run on rendererQueue
-    private func setHardwareRendering(_ on: Bool) {
-      guard !disposed, on != hardwareRendering,
-        let texture = texture as? SafeResizableTexture
-      else {
-        return
-      }
-      hardwareRendering = on
-
-      // Freeing a renderer in use makes mpv drop the video track and all it
-      // has read of it, which a stream takes seconds to bring back. With no
-      // output meanwhile the track stays, and the video goes on from there.
-      mpv_set_property_string(handle, "vo", "null")
-      let update: () -> Void = { [weak self] in
-        self?.updateCallback()
-      }
-      texture.replaceChild { old in
-        // mpv takes one renderer at a time: the old one goes first
-        (old as? TextureHW)?.dispose()
-        (old as? TextureSW)?.dispose()
-        return on
-          ? TextureHW(handle: handle, updateCallback: update)
-          : TextureSW(handle: handle, updateCallback: update, ready: true)
-      }
-      mpv_set_property_string(handle, "vo", "libmpv")
-
-      // The new texture has no buffers yet: the next frame sizes them.
-      worker.enqueue {
-        self.currentSize = CGSize.zero
-        self._updateCallback()
-      }
+    private func setAway(_ away: Bool) {
+      (texture as? SafeResizableTexture)?.setAway(away)
     }
   #endif
 
@@ -276,7 +232,8 @@ public class VideoOutput: NSObject {
     }
 
     texture.render(size)
-    DispatchQueue.main.sync { [weak self] in
+    // The next frame doesn't wait for a busy main thread.
+    DispatchQueue.main.async { [weak self] in
       guard let that = self else { return }
       // Textures must be marked as available from the main thread
       that.registry.textureFrameAvailable(that.textureId)

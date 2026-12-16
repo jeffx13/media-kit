@@ -130,14 +130,6 @@ public class OpenGLESHelpers {
     // automatically memory managed
   }
 
-  static public func deletePixeBuffer(
-    _ context: EAGLContext,
-    _ pixelBuffer: CVPixelBuffer
-  ) {
-    // 'CVPixelBufferRelease' is unavailable: Core Foundation objects are
-    // automatically memory managed
-  }
-
   // BUG: `glDeleteTextures` does not release `CVOpenGLESTexture`.
   // `CVOpenGLESTextureCache` retains a direct or indirect reference to
   // `IOSurface`, which causes a memory leak until `CVOpenGLESTextureCache` is

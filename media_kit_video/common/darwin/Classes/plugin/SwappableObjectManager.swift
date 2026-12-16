@@ -25,7 +25,9 @@ public class SwappableObjectManager<T> {
     available = objects
   }
 
-  public func reinit(objects: [T], skipCheckArgs: Bool = false) {
+  // Returns the objects it had.
+  @discardableResult
+  public func reinit(objects: [T], skipCheckArgs: Bool = false) -> [T] {
     if !skipCheckArgs {
       SwappableObjectManager.checkArgs(objects)
     }
@@ -35,9 +37,11 @@ public class SwappableObjectManager<T> {
       lock.unlock()
     }
 
+    let old = available + ready + [_current].compactMap { $0 }
     available = objects
     ready = []
     _current = nil
+    return old
   }
 
   public func nextAvailable() -> T? {

@@ -1,5 +1,6 @@
 import Flutter
 import OpenGLES
+import UIKit
 
 public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
   public typealias UpdateCallback = () -> Void
@@ -13,10 +14,13 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
     objects: [],
     skipCheckArgs: true
   )
-  private var disposed = false
   private var drawn = false
   // The buffers are new since the last picture was drawn
   private var redraw = false
+  // In the background, where iOS ends an app that uses OpenGL ES
+  private var away = false
+  // Replaced there, and freed with OpenGL ES once the app is back
+  private var replaced: [TextureGLESContext] = []
 
   public var onFrameRendered: ((CVPixelBuffer) -> Void)?
 
@@ -35,31 +39,50 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   deinit {
-    dispose()
-  }
-
-  // Frees mpv's renderer and the GL objects, and waits for the GPU to finish:
-  // before another renderer is made for the player (mpv takes one at a time)
-  // and before the app is in the background, where iOS ends an app that uses
-  // OpenGL ES. Renders nothing afterwards.
-  public func dispose() {
-    if disposed {
+    if away {
+      // What needs OpenGL ES waits for the app to be back. mpv's renderer
+      // can't: without a current context its calls do nothing.
+      let left: [Any] = replaced + textureContexts.reinit(objects: []) + [
+        textureCache, context,
+      ]
+      var observer: NSObjectProtocol?
+      observer = NotificationCenter.default.addObserver(
+        forName: UIApplication.didBecomeActiveNotification,
+        object: nil,
+        queue: .main
+      ) { _ in
+        withExtendedLifetime(left) {}
+        NotificationCenter.default.removeObserver(observer!)
+      }
+      mpv_render_context_set_update_callback(renderContext, nil, nil)
+      mpv_render_context_free(renderContext)
       return
     }
-    disposed = true
     disposePixelBuffer()
     disposeMPV()
     OpenGLESHelpers.deleteTextureCache(textureCache)
-
-    EAGLContext.setCurrent(context)
-    glFinish()
-    EAGLContext.setCurrent(nil)
 
     // Deleting the context may cause potential RAM or VRAM memory leaks, as it
     // is used in the `deinit` method of the `TextureGLESContext`.
     // Potential fix: use a counter, and delete it only when the counter reaches
     // zero
     OpenGLESHelpers.deleteContext(context)
+  }
+
+  // Draws on the CPU while the app is away, into the same buffers, so that
+  // nothing is missing from the video. On leaving it waits for the GPU.
+  public func setAway(_ away: Bool) {
+    if away == self.away {
+      return
+    }
+    self.away = away
+    if away {
+      EAGLContext.setCurrent(context)
+      glFinish()
+      EAGLContext.setCurrent(nil)
+    } else {
+      replaced = []
+    }
   }
 
   public func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
@@ -111,7 +134,8 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
       renderContext,
       { (ctx) in
         let that = unsafeBitCast(ctx, to: TextureHW.self)
-        DispatchQueue.main.async {
+        // Not the main thread, which is busy as the app leaves or returns.
+        DispatchQueue.global(qos: .userInteractive).async {
           that.updateCallback()
         }
       },
@@ -128,11 +152,10 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
     mpv_render_context_set_update_callback(renderContext, nil, nil)
     mpv_render_context_free(renderContext)
-    renderContext = nil
   }
 
   public func resize(_ size: CGSize) {
-    if disposed || size.width == 0 || size.height == 0 {
+    if size.width == 0 || size.height == 0 {
       return
     }
 
@@ -142,28 +165,17 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   private func createPixelBuffer(_ size: CGSize) {
-    disposePixelBuffer()
-
-    textureContexts.reinit(
+    let old = textureContexts.reinit(
       objects: [
-        TextureGLESContext(
-          context: context,
-          textureCache: textureCache,
-          size: size
-        ),
-        TextureGLESContext(
-          context: context,
-          textureCache: textureCache,
-          size: size
-        ),
-        TextureGLESContext(
-          context: context,
-          textureCache: textureCache,
-          size: size
-        ),
+        TextureGLESContext(context: context, size: size),
+        TextureGLESContext(context: context, size: size),
+        TextureGLESContext(context: context, size: size),
       ],
       skipCheckArgs: true
     )
+    if away {
+      replaced += old
+    }
   }
 
   private func disposePixelBuffer() {
@@ -171,16 +183,6 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   public func render(_ size: CGSize) {
-    if disposed {
-      return
-    }
-
-    EAGLContext.setCurrent(context)
-    defer {
-      OpenGLESHelpers.checkError("render")
-      EAGLContext.setCurrent(nil)
-    }
-
     // mpv draws black when it has no picture, as right after it got this
     // renderer: what was shown last stays up instead.
     let new =
@@ -194,13 +196,33 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
       return
     }
 
-    glBindFramebuffer(GLenum(GL_FRAMEBUFFER), textureContext!.frameBuffer)
+    if away {
+      MPVHelpers.render(renderContext, into: textureContext!.pixelBuffer)
+    } else {
+      render(size, textureContext!.getFrameBuffer(textureCache))
+    }
+    drawn = true
+    redraw = false
+
+    textureContexts.pushAsReady(textureContext!)
+
+    onFrameRendered?(textureContext!.pixelBuffer)
+  }
+
+  private func render(_ size: CGSize, _ frameBuffer: GLuint) {
+    EAGLContext.setCurrent(context)
+    defer {
+      OpenGLESHelpers.checkError("render")
+      EAGLContext.setCurrent(nil)
+    }
+
+    glBindFramebuffer(GLenum(GL_FRAMEBUFFER), frameBuffer)
     defer {
       glBindFramebuffer(GLenum(GL_FRAMEBUFFER), 0)
     }
 
     var fbo = mpv_opengl_fbo(
-      fbo: Int32(textureContext!.frameBuffer),
+      fbo: Int32(frameBuffer),
       w: Int32(size.width),
       h: Int32(size.height),
       internal_format: 0
@@ -213,14 +235,8 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
     ]
 
     mpv_render_context_render(renderContext, &params)
-    drawn = true
-    redraw = false
 
     glFlush()
-
-    textureContexts.pushAsReady(textureContext!)
-
-    onFrameRendered?(textureContext!.pixelBuffer)
   }
 
   static private func getProcAddress(

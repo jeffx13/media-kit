@@ -14,7 +14,6 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
     objects: [],
     skipCheckArgs: true
   )
-  private var disposed = false
   private var drawn = false
   // The buffers are new since the last picture was drawn
   private var redraw = false
@@ -23,36 +22,19 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
   init(
     handle: OpaquePointer,
-    updateCallback: @escaping UpdateCallback,
-    ready: Bool = false
+    updateCallback: @escaping UpdateCallback
   ) {
     self.handle = handle
     self.updateCallback = updateCallback
 
     super.init()
 
-    // One that replaces another texture has its renderer before this
-    // returns: one may render next.
-    if ready {
-      initMPV()
-    } else {
-      DispatchQueue.main.async {
-        self.initMPV()
-      }
+    DispatchQueue.main.async {
+      self.initMPV()
     }
   }
 
   deinit {
-    dispose()
-  }
-
-  // Frees mpv's renderer, before another is made for the player (mpv takes
-  // one at a time). Renders nothing afterwards.
-  public func dispose() {
-    if disposed {
-      return
-    }
-    disposed = true
     disposePixelBuffer()
     disposeMPV()
   }
@@ -67,9 +49,6 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   private func initMPV() {
-    if disposed {
-      return
-    }
     let api = UnsafeMutableRawPointer(
       mutating: (MPV_RENDER_API_TYPE_SW as NSString).utf8String
     )
@@ -86,7 +65,8 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
       renderContext,
       { (ctx) in
         let that = unsafeBitCast(ctx, to: TextureSW.self)
-        DispatchQueue.main.async {
+        // Not the main thread, which is busy as the app leaves or returns.
+        DispatchQueue.global(qos: .userInteractive).async {
           that.updateCallback()
         }
       },
@@ -95,16 +75,12 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   private func disposeMPV() {
-    if renderContext == nil {
-      return
-    }
     mpv_render_context_set_update_callback(renderContext, nil, nil)
     mpv_render_context_free(renderContext)
-    renderContext = nil
   }
 
   public func resize(_ size: CGSize) {
-    if disposed || size.width == 0 || size.height == 0 {
+    if size.width == 0 || size.height == 0 {
       return
     }
 
@@ -131,7 +107,7 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
   }
 
   public func render(_ size: CGSize) {
-    if disposed || renderContext == nil {
+    if renderContext == nil {
       return
     }
     // mpv draws black when it has no picture, as right after it got this
@@ -147,41 +123,7 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
       return
     }
 
-    CVPixelBufferLockBaseAddress(
-      textureContext!.pixelBuffer,
-      CVPixelBufferLockFlags(rawValue: 0)
-    )
-    defer {
-      CVPixelBufferUnlockBaseAddress(
-        textureContext!.pixelBuffer,
-        CVPixelBufferLockFlags(rawValue: 0)
-      )
-    }
-
-    var ssize: [Int32] = [Int32(size.width), Int32(size.height)]
-    let format: String = "bgr0"
-    var pitch: Int = CVPixelBufferGetBytesPerRow(textureContext!.pixelBuffer)
-    let buffer = CVPixelBufferGetBaseAddress(textureContext!.pixelBuffer)
-
-    // pointers
-    let ssizePtr = ssize.withUnsafeMutableBytes {
-      $0.baseAddress?.assumingMemoryBound(to: Int32.self)
-    }
-    let formatPtr = UnsafeMutablePointer(
-      mutating: (format as NSString).utf8String
-    )
-    let pitchPtr = withUnsafeMutablePointer(to: &pitch) { $0 }
-    let bufferPtr = buffer!.assumingMemoryBound(to: UInt8.self)
-
-    var params: [mpv_render_param] = [
-      mpv_render_param(type: MPV_RENDER_PARAM_SW_SIZE, data: ssizePtr),
-      mpv_render_param(type: MPV_RENDER_PARAM_SW_FORMAT, data: formatPtr),
-      mpv_render_param(type: MPV_RENDER_PARAM_SW_STRIDE, data: pitchPtr),
-      mpv_render_param(type: MPV_RENDER_PARAM_SW_POINTER, data: bufferPtr),
-      mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
-    ]
-
-    mpv_render_context_render(renderContext, &params)
+    MPVHelpers.render(renderContext, into: textureContext!.pixelBuffer)
     drawn = true
     redraw = false
 

@@ -11,40 +11,10 @@ public class SafeResizableTexture:
   ResizableTextureProtocol
 {
   private let lock = NSRecursiveLock()
-  // Guards only the references: copyPixelBuffer must not wait for a render.
-  private let childLock = NSLock()
-  private var _child: ResizableTextureProtocol
-  // What a replaced texture showed last, until the new one has a frame
-  private var held: CVPixelBuffer?
-
-  private var child: ResizableTextureProtocol {
-    childLock.lock()
-    defer { childLock.unlock() }
-    return _child
-  }
+  private let child: ResizableTextureProtocol
 
   init(_ child: ResizableTextureProtocol) {
-    self._child = child
-  }
-
-  // Puts the texture [make] returns, given the one it replaces, in that one's
-  // place, while no render or resize runs. The Flutter texture stays the
-  // same, and shows the old one's last frame until the new one has its first.
-  public func replaceChild(
-    _ make: (ResizableTextureProtocol) -> ResizableTextureProtocol
-  ) {
-    locked {
-      let old = child
-      let last = old.copyPixelBuffer()?.takeRetainedValue()
-      childLock.lock()
-      held = last ?? held
-      childLock.unlock()
-      let next = make(old)
-      next.onFrameRendered = old.onFrameRendered
-      childLock.lock()
-      _child = next
-      childLock.unlock()
-    }
+    self.child = child
   }
 
   public func resize(_ size: CGSize) {
@@ -59,14 +29,17 @@ public class SafeResizableTexture:
     }
   }
 
-  public func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
-    childLock.lock()
-    defer { childLock.unlock() }
-    if let frame = _child.copyPixelBuffer() {
-      held = nil
-      return frame
+  #if os(iOS)
+    // Takes effect between two frames.
+    public func setAway(_ away: Bool) {
+      locked {
+        (child as? TextureHW)?.setAway(away)
+      }
     }
-    return held.map { Unmanaged.passRetained($0) }
+  #endif
+
+  public func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
+    return child.copyPixelBuffer()
   }
 
   public var onFrameRendered: ((CVPixelBuffer) -> Void)? {
