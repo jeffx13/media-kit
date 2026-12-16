@@ -135,7 +135,7 @@
       let autoEnter = args["autoEnter"] as? Bool ?? true
       let startImmediately = args["startImmediately"] as? Bool ?? false
 
-      guard let hostView = Self.resolveHostView() else {
+      guard let window = Self.resolveWindow() else {
         result(
           FlutterError(
             code: "NO_WINDOW",
@@ -150,7 +150,7 @@
 
       (controllerBox as? MediaKitPictureInPictureController)?.stop()
       let pipController = MediaKitPictureInPictureController(
-        hostView: hostView,
+        window: window,
         outputManager: outputManager,
         videoSize: CGSize(width: width, height: height)
       ) { [weak self] event in
@@ -203,17 +203,16 @@
       return nil
     }
 
-    private static func resolveHostView() -> UIView? {
+    private static func resolveWindow() -> UIWindow? {
       for scene in UIApplication.shared.connectedScenes {
         guard let windowScene = scene as? UIWindowScene,
           scene.activationState == .foregroundActive
             || scene.activationState == .foregroundInactive
         else { continue }
-        let keyed =
-          windowScene.windows.first(where: { $0.isKeyWindow })
+        if let window = windowScene.windows.first(where: { $0.isKeyWindow })
           ?? windowScene.windows.first
-        if let window = keyed {
-          return window.rootViewController?.view ?? window
+        {
+          return window
         }
       }
       return nil

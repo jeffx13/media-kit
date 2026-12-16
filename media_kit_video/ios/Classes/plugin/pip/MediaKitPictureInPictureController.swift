@@ -12,10 +12,10 @@
   final class MediaKitPictureInPictureController: NSObject {
     typealias EventCallback = ([String: Any]) -> Void
 
-    private let hostView: UIView
     private let outputManager: VideoOutputManager
     private let eventCallback: EventCallback
     private let displayLayer: AVSampleBufferDisplayLayer
+    private let source: PictureInPictureSourceView
     // The player's clock as the PiP window shows it: its time is the
     // position and its rate the playback rate, 0 while paused. Dart keeps it
     // in step with the player (setPlaybackState).
@@ -40,21 +40,25 @@
     // ready for it to start from, without the cost of every frame.
     private var feeding: Bool = false
     private var lastEnqueue: CFTimeInterval = 0
+    private var lastSize: CGSize = .zero
     // The last frame the player drew, put back on the layer while live
     // frames stop (see holdLastPicture). enqueueQueue only.
     private var lastPixelBuffer: CVPixelBuffer?
     private var holdUntil: CFTimeInterval = 0
 
     init(
-      hostView: UIView,
+      window: UIWindow,
       outputManager: VideoOutputManager,
       videoSize: CGSize,
       eventCallback: @escaping EventCallback
     ) {
-      self.hostView = hostView
       self.outputManager = outputManager
       self.eventCallback = eventCallback
       self.displayLayer = AVSampleBufferDisplayLayer()
+      self.source = PictureInPictureSourceView(
+        displayLayer: displayLayer,
+        videoSize: videoSize
+      )
       var timebase: CMTimebase?
       CMTimebaseCreateWithSourceClock(
         allocator: kCFAllocatorDefault,
@@ -68,11 +72,17 @@
       CMTimebaseSetRate(self.timebase, rate: 1)
       displayLayer.controlTimebase = self.timebase
       displayLayer.videoGravity = .resizeAspect
-      displayLayer.frame = CGRect(x: 0, y: 0, width: 2, height: 2)
       displayLayer.isOpaque = false
       displayLayer.backgroundColor = UIColor.clear.cgColor
-      hostView.layer.insertSublayer(displayLayer, at: 0)
+      source.frame = window.bounds
+      window.insertSubview(source, at: 0)
 
+      NotificationCenter.default.addObserver(
+        self,
+        selector: #selector(appWillResignActive),
+        name: UIApplication.willResignActiveNotification,
+        object: nil
+      )
       NotificationCenter.default.addObserver(
         self,
         selector: #selector(appDidEnterBackground),
@@ -92,6 +102,13 @@
       teardown()
     }
 
+    // The app may be leaving, and the window with the live video open next.
+    @objc private func appWillResignActive() {
+      if pipController?.canStartPictureInPictureAutomaticallyFromInline == true {
+        setFeeding(true)
+      }
+    }
+
     @objc private func appDidEnterBackground() {
       wasInBackground = true
       if isActive || startRequested { holdLastPicture() }
@@ -103,6 +120,7 @@
     @objc private func appDidBecomeActive() {
       let back = wasInBackground
       wasInBackground = false
+      if !isActive && !startRequested { setFeeding(false) }
       guard back, let controller = pipController,
         controller.isPictureInPictureActive
       else { return }
@@ -205,7 +223,7 @@
       }
       pipController = nil
       displayLayer.flushAndRemoveImage()
-      displayLayer.removeFromSuperlayer()
+      source.removeFromSuperview()
     }
 
     private func setFeeding(_ on: Bool) {
@@ -222,11 +240,21 @@
         if !self.feeding && now - self.lastEnqueue < 0.5 { return }
         guard self.show(retained) else { return }
         let gap = now - self.lastEnqueue
-        if self.feeding && self.lastEnqueue > 0 && gap > 0.7 {
+        if self.feeding && self.lastEnqueue > 0 && gap > 0.25 {
           self.log("live video back after \(Int(gap * 1000)) ms without frames")
         }
         self.lastPixelBuffer = retained
         self.lastEnqueue = now
+        let size = CGSize(
+          width: CVPixelBufferGetWidth(retained),
+          height: CVPixelBufferGetHeight(retained)
+        )
+        if size != self.lastSize {
+          self.lastSize = size
+          DispatchQueue.main.async { [weak self] in
+            self?.source.videoSize = size
+          }
+        }
         if !self.firstFrameEnqueued {
           self.firstFrameEnqueued = true
           if self.startRequested {
@@ -255,9 +283,8 @@
     }
 
     // As the app leaves the screen iOS clears the layer, and live frames
-    // stop while the player swaps to drawing on the CPU and mpv brings the
-    // video back; for the next few seconds, whenever no live frame has come
-    // for a moment, the window shows the last one instead of black.
+    // stop for a moment while the player swaps to drawing on the CPU; for the
+    // next few seconds the window shows the last one then, instead of black.
     private func holdLastPicture() {
       enqueueQueue.async { [weak self] in
         guard let self = self else { return }
@@ -270,10 +297,12 @@
     private func reshowLastPicture() {
       let now = CACurrentMediaTime()
       guard now < holdUntil else { return }
-      if now - lastEnqueue > 0.25, let last = lastPixelBuffer {
+      if let last = lastPixelBuffer,
+        displayLayer.requiresFlushToResumeDecoding || now - lastEnqueue > 0.1
+      {
         show(last)
       }
-      enqueueQueue.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+      enqueueQueue.asyncAfter(deadline: .now() + 0.05) { [weak self] in
         self?.reshowLastPicture()
       }
     }
@@ -323,6 +352,38 @@
     }
   }
 
+  /// Behind the app's own view, which hides it, with the layer where the
+  /// picture is on the screen (whole and centered): the window grows out of
+  /// the picture and shrinks back into it.
+  private final class PictureInPictureSourceView: UIView {
+    private let displayLayer: CALayer
+    var videoSize: CGSize {
+      didSet { setNeedsLayout() }
+    }
+
+    init(displayLayer: CALayer, videoSize: CGSize) {
+      self.displayLayer = displayLayer
+      self.videoSize = videoSize
+      super.init(frame: .zero)
+      isUserInteractionEnabled = false
+      autoresizingMask = [.flexibleWidth, .flexibleHeight]
+      layer.addSublayer(displayLayer)
+    }
+
+    required init?(coder: NSCoder) {
+      return nil
+    }
+
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      // A layer animates to its new frame unless told not to
+      CATransaction.begin()
+      CATransaction.setDisableActions(true)
+      displayLayer.frame = AVMakeRect(aspectRatio: videoSize, insideRect: bounds)
+      CATransaction.commit()
+    }
+  }
+
   @available(iOS 15.0, *)
   extension MediaKitPictureInPictureController: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(
@@ -330,6 +391,10 @@
     ) {
       setFeeding(true)
       holdLastPicture()
+      // Started from inside the app, the app stays on the screen.
+      if UIApplication.shared.applicationState != .active, let handle = handle {
+        outputManager.videoOutput(forHandle: handle)?.appLeaves()
+      }
       eventCallback(["event": "willStart"])
     }
 

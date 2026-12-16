@@ -14,6 +14,9 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
     skipCheckArgs: true
   )
   private var disposed = false
+  private var drawn = false
+  // The buffers are new since the last picture was drawn
+  private var redraw = false
 
   public var onFrameRendered: ((CVPixelBuffer) -> Void)?
 
@@ -135,6 +138,7 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
     NSLog("TextureGL: resize: \(size.width)x\(size.height)")
     createPixelBuffer(size)
+    redraw = drawn
   }
 
   private func createPixelBuffer(_ size: CGSize) {
@@ -170,15 +174,24 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
     if disposed {
       return
     }
-    let textureContext = textureContexts.nextAvailable()
-    if textureContext == nil {
-      return
-    }
 
     EAGLContext.setCurrent(context)
     defer {
       OpenGLESHelpers.checkError("render")
       EAGLContext.setCurrent(nil)
+    }
+
+    // mpv draws black when it has no picture, as right after it got this
+    // renderer: what was shown last stays up instead.
+    let new =
+      mpv_render_context_update(renderContext)
+      & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0
+    if !new && !redraw {
+      return
+    }
+    let textureContext = textureContexts.nextAvailable()
+    if textureContext == nil {
+      return
     }
 
     glBindFramebuffer(GLenum(GL_FRAMEBUFFER), textureContext!.frameBuffer)
@@ -200,6 +213,8 @@ public class TextureHW: NSObject, FlutterTexture, ResizableTextureProtocol {
     ]
 
     mpv_render_context_render(renderContext, &params)
+    drawn = true
+    redraw = false
 
     glFlush()
 

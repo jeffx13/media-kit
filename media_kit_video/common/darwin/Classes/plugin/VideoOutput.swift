@@ -39,8 +39,13 @@ public class VideoOutput: NSObject {
   private var currentSize: CGSize = CGSize.zero
   private var disposed: Bool = false
   #if os(iOS)
-    // Whether mpv renders with OpenGL ES now: never in the background.
+    // Whether mpv renders with OpenGL ES now: never in the background. Once
+    // the app's state is observed, read and written on rendererQueue only.
     private var hardwareRendering = false
+    private let rendererQueue = DispatchQueue(
+      label: "com.alexmercerind.media_kit_video.renderer",
+      qos: .userInteractive
+    )
   #endif
 
   init(
@@ -159,26 +164,38 @@ public class VideoOutput: NSObject {
         name: UIApplication.didEnterBackgroundNotification,
         object: nil
       )
-      center.addObserver(
-        self,
-        selector: #selector(appWillEnterForeground),
-        name: UIApplication.willEnterForegroundNotification,
-        object: nil
-      )
+      for name in [
+        UIApplication.willEnterForegroundNotification,
+        UIApplication.didBecomeActiveNotification,
+      ] {
+        center.addObserver(
+          self,
+          selector: #selector(appReturns),
+          name: name,
+          object: nil
+        )
+      }
     }
 
     // iOS ends an app that uses OpenGL ES in the background, where
     // picture-in-picture still wants frames: there mpv renders on the CPU.
     // Swapped before this returns, while OpenGL ES is still allowed.
     @objc private func appDidEnterBackground() {
-      setHardwareRendering(false)
+      rendererQueue.sync { self.setHardwareRendering(false) }
     }
 
-    @objc private func appWillEnterForeground() {
-      setHardwareRendering(true)
+    @objc private func appReturns() {
+      rendererQueue.async { self.setHardwareRendering(true) }
     }
 
-    // Must be run on the main thread
+    // For picture-in-picture, which opens as the app leaves: swapped while its
+    // window moves into place. In the background it takes longer: the main
+    // thread, held up, keeps the frames mpv waits for from being drawn.
+    public func appLeaves() {
+      rendererQueue.async { self.setHardwareRendering(false) }
+    }
+
+    // Must be run on rendererQueue
     private func setHardwareRendering(_ on: Bool) {
       guard !disposed, on != hardwareRendering,
         let texture = texture as? SafeResizableTexture
@@ -187,11 +204,10 @@ public class VideoOutput: NSObject {
       }
       hardwareRendering = on
 
-      // Freeing a renderer takes the video track away, so it is selected
-      // again once the new renderer is made; a choice left to mpv ("auto")
-      // is left to it again, which keeps the same track.
-      let track = MPVHelpers.getString(handle, "vid")
-      let choice = MPVHelpers.getString(handle, "options/vid")
+      // Freeing a renderer in use makes mpv drop the video track and all it
+      // has read of it, which a stream takes seconds to bring back. With no
+      // output meanwhile the track stays, and the video goes on from there.
+      mpv_set_property_string(handle, "vo", "null")
       let update: () -> Void = { [weak self] in
         self?.updateCallback()
       }
@@ -201,26 +217,9 @@ public class VideoOutput: NSObject {
         (old as? TextureSW)?.dispose()
         return on
           ? TextureHW(handle: handle, updateCallback: update)
-          : TextureSW(handle: handle, updateCallback: update)
+          : TextureSW(handle: handle, updateCallback: update, ready: true)
       }
-      if let track = track, track != "no" {
-        // off first: were the track still marked selected, the same track
-        // again would be no change to mpv, and the video would stay off
-        mpv_set_property_string(handle, "vid", "no")
-        mpv_set_property_string(handle, "vid", track)
-        if choice == "auto" {
-          mpv_set_property_string(handle, "vid", "auto")
-        }
-        // On a stream mpv brings the video back where its read-ahead is, with
-        // nothing to show until playback gets there, seconds later; an exact
-        // seek to where playback is brings it back at once, for a short
-        // pause of the sound.
-        if MPVHelpers.getString(handle, "seekable") == "yes",
-          let position = MPVHelpers.getString(handle, "time-pos")
-        {
-          mpv_command_string(handle, "seek \(position) absolute+exact")
-        }
-      }
+      mpv_set_property_string(handle, "vo", "libmpv")
 
       // The new texture has no buffers yet: the next frame sizes them.
       worker.enqueue {

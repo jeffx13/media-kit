@@ -15,21 +15,25 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
     skipCheckArgs: true
   )
   private var disposed = false
+  private var drawn = false
+  // The buffers are new since the last picture was drawn
+  private var redraw = false
 
   public var onFrameRendered: ((CVPixelBuffer) -> Void)?
 
   init(
     handle: OpaquePointer,
-    updateCallback: @escaping UpdateCallback
+    updateCallback: @escaping UpdateCallback,
+    ready: Bool = false
   ) {
     self.handle = handle
     self.updateCallback = updateCallback
 
     super.init()
 
-    // Made on the main thread, as when it replaces a hardware texture, it
-    // must have its renderer before it returns: one may render next.
-    if Thread.isMainThread {
+    // One that replaces another texture has its renderer before this
+    // returns: one may render next.
+    if ready {
       initMPV()
     } else {
       DispatchQueue.main.async {
@@ -106,6 +110,7 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
     NSLog("TextureSW: resize: \(size.width)x\(size.height)")
     createPixelBuffer(size)
+    redraw = drawn
   }
 
   private func createPixelBuffer(_ size: CGSize) {
@@ -127,6 +132,14 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
 
   public func render(_ size: CGSize) {
     if disposed || renderContext == nil {
+      return
+    }
+    // mpv draws black when it has no picture, as right after it got this
+    // renderer: what was shown last stays up instead.
+    let new =
+      mpv_render_context_update(renderContext)
+      & UInt64(MPV_RENDER_UPDATE_FRAME.rawValue) != 0
+    if !new && !redraw {
       return
     }
     let textureContext = textureContexts.nextAvailable()
@@ -169,6 +182,8 @@ public class TextureSW: NSObject, FlutterTexture, ResizableTextureProtocol {
     ]
 
     mpv_render_context_render(renderContext, &params)
+    drawn = true
+    redraw = false
 
     textureContexts.pushAsReady(textureContext!)
 

@@ -11,9 +11,11 @@ public class SafeResizableTexture:
   ResizableTextureProtocol
 {
   private let lock = NSRecursiveLock()
-  // Guards only the reference: copyPixelBuffer must not wait for a render.
+  // Guards only the references: copyPixelBuffer must not wait for a render.
   private let childLock = NSLock()
   private var _child: ResizableTextureProtocol
+  // What a replaced texture showed last, until the new one has a frame
+  private var held: CVPixelBuffer?
 
   private var child: ResizableTextureProtocol {
     childLock.lock()
@@ -27,12 +29,16 @@ public class SafeResizableTexture:
 
   // Puts the texture [make] returns, given the one it replaces, in that one's
   // place, while no render or resize runs. The Flutter texture stays the
-  // same; the new one has no frame until it is resized and renders.
+  // same, and shows the old one's last frame until the new one has its first.
   public func replaceChild(
     _ make: (ResizableTextureProtocol) -> ResizableTextureProtocol
   ) {
     locked {
       let old = child
+      let last = old.copyPixelBuffer()?.takeRetainedValue()
+      childLock.lock()
+      held = last ?? held
+      childLock.unlock()
       let next = make(old)
       next.onFrameRendered = old.onFrameRendered
       childLock.lock()
@@ -54,7 +60,13 @@ public class SafeResizableTexture:
   }
 
   public func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
-    return child.copyPixelBuffer()
+    childLock.lock()
+    defer { childLock.unlock() }
+    if let frame = _child.copyPixelBuffer() {
+      held = nil
+      return frame
+    }
+    return held.map { Unmanaged.passRetained($0) }
   }
 
   public var onFrameRendered: ((CVPixelBuffer) -> Void)? {

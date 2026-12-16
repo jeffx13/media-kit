@@ -6,19 +6,6 @@ public enum MPVHelpers {
     }
   }
 
-  public static func getString(
-    _ handle: OpaquePointer,
-    _ name: String
-  ) -> String? {
-    guard let value = mpv_get_property_string(handle, name) else {
-      return nil
-    }
-    defer {
-      mpv_free(value)
-    }
-    return String(cString: value)
-  }
-
   public static func getVideoOutParams(
     _ handle: OpaquePointer
   ) -> MPVVideoOutParams {
