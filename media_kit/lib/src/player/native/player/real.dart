@@ -142,10 +142,12 @@ class NativePlayer extends PlatformPlayer {
   /// );
   /// ```
   ///
+  /// With [replace], a single [Media] takes the place of what is open without a stop in between: an idle mpv closes its audio output, and iOS may not let an app in the background have its audio session back.
   @override
   Future<void> open(
     Playable playable, {
     bool play = true,
+    bool replace = false,
     bool synchronized = true,
   }) {
     Future<void> function() async {
@@ -181,13 +183,28 @@ class NativePlayer extends PlatformPlayer {
       // Restore original state & reset public [PlayerState] & [PlayerStream] values e.g. width=null, height=null, subtitle=['', ''] etc.
       await stop(
         open: true,
+        unload: !replace,
         synchronized: false,
       );
 
       // Enter paused state.
       await _setPropertyFlag('pause', true);
 
-      if (playlist.any((media) => media.uri.startsWith('fd://'))) {
+      if (replace) {
+        final started = _replaced = Completer<void>();
+        await _command(
+          [
+            'loadfile',
+            _sanitizeUri(playlist.single.uri),
+            'replace',
+          ],
+        );
+        // Until the new file starts, commands still go to the old one, whose track numbers mean nothing to it.
+        await started.future
+            .timeout(const Duration(seconds: 2), onTimeout: () {});
+        await _setPropertyString('aid', 'auto');
+        await _setPropertyString('sid', 'auto');
+      } else if (playlist.any((media) => media.uri.startsWith('fd://'))) {
         // The fd:// scheme is used to reference content:// URIs on Android.
         // The loadlist command does not support this by default, yielding "Refusing to load potentially unsafe URL from a playlist."
         // So, we fallback to loading each file individually.
@@ -234,7 +251,9 @@ class NativePlayer extends PlatformPlayer {
       }
 
       // Jump to the specified [index] (in both cases either [play] is `true` or `false`).
-      await _setPropertyInt64('playlist-pos', index);
+      if (!replace) {
+        await _setPropertyInt64('playlist-pos', index);
+      }
     }
 
     if (synchronized) {
@@ -250,6 +269,7 @@ class NativePlayer extends PlatformPlayer {
   Future<void> stop({
     bool open = false,
     bool notify = true,
+    bool unload = true,
     bool synchronized = true,
   }) async {
     Future<void> function() async {
@@ -264,9 +284,11 @@ class NativePlayer extends PlatformPlayer {
       isBufferingStateChangeAllowed = false;
 
       final commands = [
-        ['stop'],
-        ['playlist-clear'],
-        ['playlist-play-index', 'none'],
+        if (unload) ...[
+          ['stop'],
+          ['playlist-clear'],
+          ['playlist-play-index', 'none'],
+        ],
       ];
       for (final command in commands) {
         await _command(command);
@@ -1547,6 +1569,8 @@ class NativePlayer extends PlatformPlayer {
     );
 
     if (event.ref.event_id == generated.mpv_event_id.MPV_EVENT_START_FILE) {
+      _replaced?.complete();
+      _replaced = null;
       if (isPlayingStateChangeAllowed) {
         state = state.copyWith(
           playing: true,
@@ -2803,6 +2827,9 @@ class NativePlayer extends PlatformPlayer {
 
   /// Current loaded [Media] queue.
   List<Media> current = <Media>[];
+
+  /// Completed as the file that [open] puts in the place of another starts.
+  Completer<void>? _replaced;
 
   /// Currently observed properties through [observeProperty].
   final HashMap<String, Future<void> Function(String)> observed =
