@@ -17,7 +17,6 @@
     private let outputManager: VideoOutputManager
     private var controllerBox: AnyObject?
     private var eventSink: FlutterEventSink?
-    private var audioSessionConfigured: Bool = false
 
     init(
       registrar: FlutterPluginRegistrar,
@@ -146,7 +145,9 @@
         return
       }
 
-      configureAudioSessionIfNeeded()
+      // The app sets the audio session and mpv makes it active with its sound,
+      // of which a video may have none.
+      try? AVAudioSession.sharedInstance().setActive(true)
 
       (controllerBox as? MediaKitPictureInPictureController)?.stop()
       let pipController = MediaKitPictureInPictureController(
@@ -174,24 +175,6 @@
             details: nil
           )
         )
-      }
-    }
-
-    // MARK: - Audio session
-
-    private func configureAudioSessionIfNeeded() {
-      guard !audioSessionConfigured else { return }
-      let session = AVAudioSession.sharedInstance()
-      do {
-        try session.setCategory(
-          .playback,
-          mode: .moviePlayback,
-          options: [.allowAirPlay, .allowBluetoothA2DP]
-        )
-        try session.setActive(true)
-        audioSessionConfigured = true
-      } catch {
-        NSLog("MediaKitPictureInPicturePlugin: AVAudioSession setup failed: \(error)")
       }
     }
 
