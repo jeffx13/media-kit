@@ -146,8 +146,10 @@
       }
 
       // The app sets the audio session and mpv makes it active with its sound,
-      // of which a video may have none.
-      try? AVAudioSession.sharedInstance().setActive(true)
+      // of which a video may have none. It can take a moment.
+      DispatchQueue.global(qos: .userInitiated).async {
+        try? AVAudioSession.sharedInstance().setActive(true)
+      }
 
       (controllerBox as? MediaKitPictureInPictureController)?.stop()
       let pipController = MediaKitPictureInPictureController(
