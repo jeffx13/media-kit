@@ -62,6 +62,20 @@ abstract class PictureInPictureController {
   /// resources.
   Future<void> stop();
 
+  /// Starts the Picture-in-Picture window now, from inside the app, for the
+  /// output attached by [start]. A no-op where the platform enters only by
+  /// [start] or on leaving the app.
+  Future<void> enter();
+
+  /// The player's state for the window's controls: its play button,
+  /// progress and skip buttons. A [duration] of zero is a live stream.
+  Future<void> setPlaybackState({
+    required Duration position,
+    required Duration duration,
+    required double rate,
+    required bool playing,
+  });
+
   /// Enables or disables the "enter on backgrounding" behavior while a
   /// session is attached.
   Future<void> setAutoEnter({required bool enabled});

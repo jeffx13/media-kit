@@ -60,8 +60,4 @@ public class VideoOutputManager: NSObject {
   ) {
     videoOutputs[handle]?.setOnFrameRendered(callback)
   }
-
-  public func videoOutput(forHandle handle: Int64) -> VideoOutput? {
-    return videoOutputs[handle]
-  }
 }

@@ -17,7 +17,6 @@
     private let outputManager: VideoOutputManager
     private var controllerBox: AnyObject?
     private var eventSink: FlutterEventSink?
-    private var audioSessionConfigured: Bool = false
 
     init(
       registrar: FlutterPluginRegistrar,
@@ -69,6 +68,29 @@
         }
         controllerBox = nil
         result(nil)
+      case "enter":
+        if #available(iOS 15.0, *),
+          let controller = controllerBox as? MediaKitPictureInPictureController
+        {
+          controller.enter()
+        }
+        result(nil)
+      case "setPlaybackState":
+        guard let args = call.arguments as? [String: Any] else {
+          result(FlutterError(code: "INVALID_ARGS", message: nil, details: nil))
+          return
+        }
+        if #available(iOS 15.0, *),
+          let controller = controllerBox as? MediaKitPictureInPictureController
+        {
+          controller.setPlaybackState(
+            position: (args["position"] as? NSNumber)?.doubleValue ?? 0,
+            duration: (args["duration"] as? NSNumber)?.doubleValue ?? 0,
+            rate: (args["rate"] as? NSNumber)?.doubleValue ?? 1,
+            playing: args["playing"] as? Bool ?? false
+          )
+        }
+        result(nil)
       case "setAutoEnter":
         guard let args = call.arguments as? [String: Any],
           let enabled = args["enabled"] as? Bool
@@ -112,7 +134,7 @@
       let autoEnter = args["autoEnter"] as? Bool ?? true
       let startImmediately = args["startImmediately"] as? Bool ?? false
 
-      guard let hostView = Self.resolveHostView() else {
+      guard let window = Self.resolveWindow() else {
         result(
           FlutterError(
             code: "NO_WINDOW",
@@ -123,11 +145,15 @@
         return
       }
 
-      configureAudioSessionIfNeeded()
+      // The app sets the audio session and mpv makes it active with its sound,
+      // of which a video may have none. It can take a moment.
+      DispatchQueue.global(qos: .userInitiated).async {
+        try? AVAudioSession.sharedInstance().setActive(true)
+      }
 
       (controllerBox as? MediaKitPictureInPictureController)?.stop()
       let pipController = MediaKitPictureInPictureController(
-        hostView: hostView,
+        window: window,
         outputManager: outputManager,
         videoSize: CGSize(width: width, height: height)
       ) { [weak self] event in
@@ -154,24 +180,6 @@
       }
     }
 
-    // MARK: - Audio session
-
-    private func configureAudioSessionIfNeeded() {
-      guard !audioSessionConfigured else { return }
-      let session = AVAudioSession.sharedInstance()
-      do {
-        try session.setCategory(
-          .playback,
-          mode: .moviePlayback,
-          options: [.allowAirPlay, .allowBluetoothA2DP]
-        )
-        try session.setActive(true)
-        audioSessionConfigured = true
-      } catch {
-        NSLog("MediaKitPictureInPicturePlugin: AVAudioSession setup failed: \(error)")
-      }
-    }
-
     // MARK: - Helpers
 
     private static func readHandle(_ raw: Any?) -> Int64? {
@@ -180,17 +188,16 @@
       return nil
     }
 
-    private static func resolveHostView() -> UIView? {
+    private static func resolveWindow() -> UIWindow? {
       for scene in UIApplication.shared.connectedScenes {
         guard let windowScene = scene as? UIWindowScene,
           scene.activationState == .foregroundActive
             || scene.activationState == .foregroundInactive
         else { continue }
-        let keyed =
-          windowScene.windows.first(where: { $0.isKeyWindow })
+        if let window = windowScene.windows.first(where: { $0.isKeyWindow })
           ?? windowScene.windows.first
-        if let window = keyed {
-          return window.rootViewController?.view ?? window
+        {
+          return window
         }
       }
       return nil

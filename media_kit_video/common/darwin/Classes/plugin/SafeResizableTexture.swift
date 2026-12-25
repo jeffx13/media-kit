@@ -29,6 +29,15 @@ public class SafeResizableTexture:
     }
   }
 
+  #if os(iOS)
+    // Takes effect between two frames.
+    public func setAway(_ away: Bool) {
+      locked {
+        (child as? TextureHW)?.setAway(away)
+      }
+    }
+  #endif
+
   public func copyPixelBuffer() -> Unmanaged<CVPixelBuffer>? {
     return child.copyPixelBuffer()
   }

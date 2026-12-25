@@ -3,6 +3,9 @@
 #elseif canImport(FlutterMacOS)
   import FlutterMacOS
 #endif
+#if os(iOS)
+  import UIKit
+#endif
 
 // This class creates and manipulates the different types of FlutterTexture,
 // handles resizing, rendering calls, and notify Flutter when a new frame is
@@ -35,6 +38,12 @@ public class VideoOutput: NSObject {
   private var textureId: Int64 = -1
   private var currentSize: CGSize = CGSize.zero
   private var disposed: Bool = false
+  #if os(iOS)
+    private let rendererQueue = DispatchQueue(
+      label: "com.alexmercerind.media_kit_video.renderer",
+      qos: .userInteractive
+    )
+  #endif
 
   init(
     handle: Int64,
@@ -130,8 +139,51 @@ public class VideoOutput: NSObject {
         return
       }
       that.registerTextureId()
+      #if os(iOS)
+        if enableHardwareAcceleration {
+          that.observeAppState()
+        }
+      #endif
     }
   }
+
+  #if os(iOS)
+    // Must be run on the main thread
+    private func observeAppState() {
+      let center = NotificationCenter.default
+      center.addObserver(
+        self,
+        selector: #selector(appDidEnterBackground),
+        name: UIApplication.didEnterBackgroundNotification,
+        object: nil
+      )
+      for name in [
+        UIApplication.willEnterForegroundNotification,
+        UIApplication.didBecomeActiveNotification,
+      ] {
+        center.addObserver(
+          self,
+          selector: #selector(appReturns),
+          name: name,
+          object: nil
+        )
+      }
+    }
+
+    // iOS ends an app that uses OpenGL ES in the background, where
+    // picture-in-picture still wants frames. It may be used until this returns.
+    @objc private func appDidEnterBackground() {
+      rendererQueue.sync { self.setAway(true) }
+    }
+
+    @objc private func appReturns() {
+      rendererQueue.async { self.setAway(false) }
+    }
+
+    private func setAway(_ away: Bool) {
+      (texture as? SafeResizableTexture)?.setAway(away)
+    }
+  #endif
 
   // Must be run on the main thread
   private func registerTextureId() {
@@ -180,7 +232,8 @@ public class VideoOutput: NSObject {
     }
 
     texture.render(size)
-    DispatchQueue.main.sync { [weak self] in
+    // The next frame doesn't wait for a busy main thread.
+    DispatchQueue.main.async { [weak self] in
       guard let that = self else { return }
       // Textures must be marked as available from the main thread
       that.registry.textureFrameAvailable(that.textureId)

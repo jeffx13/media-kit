@@ -32,10 +32,17 @@ class PipConfig {
   /// When `null`, the video's intrinsic size (reported by the player) is used.
   final Size? preferredSize;
 
+  /// How far the window's skip buttons jump.
+  ///
+  /// When `null`, as far as the system asks for. iOS always writes its own
+  /// number on them.
+  final Duration? skip;
+
   const PipConfig({
     this.autoEnter = true,
     this.startImmediately = false,
     this.preferredSize,
+    this.skip,
   });
 
   @override
@@ -44,8 +51,10 @@ class PipConfig {
       (other is PipConfig &&
           other.autoEnter == autoEnter &&
           other.startImmediately == startImmediately &&
-          other.preferredSize == preferredSize);
+          other.preferredSize == preferredSize &&
+          other.skip == skip);
 
   @override
-  int get hashCode => Object.hash(autoEnter, startImmediately, preferredSize);
+  int get hashCode =>
+      Object.hash(autoEnter, startImmediately, preferredSize, skip);
 }
