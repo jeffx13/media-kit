@@ -31,6 +31,17 @@ class PictureInPictureNoop implements PictureInPictureController {
   Future<void> stop() async {}
 
   @override
+  Future<void> enter() async {}
+
+  @override
+  Future<void> setPlaybackState({
+    required Duration position,
+    required Duration duration,
+    required double rate,
+    required bool playing,
+  }) async {}
+
+  @override
   Future<void> setAutoEnter({required bool enabled}) async {}
 
   @override

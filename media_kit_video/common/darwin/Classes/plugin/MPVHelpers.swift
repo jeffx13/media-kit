@@ -6,6 +6,50 @@ public enum MPVHelpers {
     }
   }
 
+  // Draws mpv's picture on the CPU, also with a renderer made for the GPU.
+  public static func render(
+    _ renderContext: OpaquePointer?,
+    into pixelBuffer: CVPixelBuffer
+  ) {
+    CVPixelBufferLockBaseAddress(pixelBuffer, [])
+    defer {
+      CVPixelBufferUnlockBaseAddress(pixelBuffer, [])
+    }
+
+    var size = [
+      Int32(CVPixelBufferGetWidth(pixelBuffer)),
+      Int32(CVPixelBufferGetHeight(pixelBuffer)),
+    ]
+    var stride = CVPixelBufferGetBytesPerRow(pixelBuffer)
+
+    size.withUnsafeMutableBytes { size in
+      withUnsafeMutableBytes(of: &stride) { stride in
+        "bgr0".withCString { format in
+          var params = [
+            mpv_render_param(
+              type: MPV_RENDER_PARAM_SW_SIZE,
+              data: size.baseAddress
+            ),
+            mpv_render_param(
+              type: MPV_RENDER_PARAM_SW_FORMAT,
+              data: UnsafeMutableRawPointer(mutating: format)
+            ),
+            mpv_render_param(
+              type: MPV_RENDER_PARAM_SW_STRIDE,
+              data: stride.baseAddress
+            ),
+            mpv_render_param(
+              type: MPV_RENDER_PARAM_SW_POINTER,
+              data: CVPixelBufferGetBaseAddress(pixelBuffer)
+            ),
+            mpv_render_param(type: MPV_RENDER_PARAM_INVALID, data: nil),
+          ]
+          mpv_render_context_render(renderContext, &params)
+        }
+      }
+    }
+  }
+
   public static func getVideoOutParams(
     _ handle: OpaquePointer
   ) -> MPVVideoOutParams {

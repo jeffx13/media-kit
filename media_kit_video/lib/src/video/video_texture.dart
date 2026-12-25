@@ -175,6 +175,9 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
   StreamSubscription<PipEvent>? _pipEventSubscription;
   bool _pipAttached = false;
   bool _pipAttachInFlight = false;
+  // What the window's controls were last told, which its clock runs on from.
+  Duration _pipSentPosition = Duration.zero;
+  DateTime _pipSentAt = DateTime(0);
   // Public API:
   bool isFullscreen() {
     return media_kit_video_controls.isFullscreen(_contextNotifier.value!);
@@ -401,6 +404,15 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
         }
       } else if (event is PipClosed) {
         widget.controller.player.pause();
+      } else if (event is PipSkip) {
+        final player = widget.controller.player;
+        final duration = player.state.duration;
+        final skip = widget.pip?.skip ?? event.offset.abs();
+        var target =
+            player.state.position + (event.offset.isNegative ? -skip : skip);
+        if (target < Duration.zero) target = Duration.zero;
+        if (duration > Duration.zero && target > duration) target = duration;
+        player.seek(target);
       }
     });
     _maybeAttachPictureInPicture();
@@ -430,9 +442,45 @@ class VideoState extends State<Video> with WidgetsBindingObserver {
         startImmediately: config.startImmediately,
       );
       _pipAttached = true;
+      if (mounted) _followPlayerInPictureInPicture();
     } finally {
       _pipAttachInFlight = false;
     }
+  }
+
+  // The window's play button, progress and skip buttons follow the player:
+  // told on each change of play state, rate or length, and when the position
+  // leaves the clock the window runs by itself (a seek).
+  void _followPlayerInPictureInPicture() {
+    final player = widget.controller.player;
+    void send() {
+      final state = player.state;
+      _pipSentPosition = state.position;
+      _pipSentAt = DateTime.now();
+      widget.controller.pictureInPicture.setPlaybackState(
+        position: state.position,
+        duration: state.duration,
+        rate: state.rate,
+        playing: state.playing && !state.buffering,
+      );
+    }
+
+    _subscriptions.addAll([
+      player.stream.playing.listen((_) => send()),
+      player.stream.buffering.listen((_) => send()),
+      player.stream.rate.listen((_) => send()),
+      player.stream.duration.listen((_) => send()),
+      player.stream.position.listen((position) {
+        final state = player.state;
+        final running = state.playing && !state.buffering;
+        final expected = running
+            ? _pipSentPosition +
+                DateTime.now().difference(_pipSentAt) * state.rate
+            : _pipSentPosition;
+        if ((position - expected).abs() > const Duration(seconds: 1)) send();
+      }),
+    ]);
+    send();
   }
 
   @override

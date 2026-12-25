@@ -10,6 +10,10 @@
 /// callbacks forwarded by the host platform.
 abstract class PipEvent {
   const PipEvent();
+
+  /// What happened, for a log.
+  @override
+  String toString() => '$runtimeType';
 }
 
 /// Emitted when the system is about to enter Picture-in-Picture.
@@ -50,6 +54,9 @@ class PipFailed extends PipEvent {
   const PipFailed(this.reason);
 
   final String reason;
+
+  @override
+  String toString() => 'PipFailed: $reason';
 }
 
 /// Emitted when the Picture-in-Picture controls request a playback state
@@ -58,4 +65,23 @@ class PipSetPlaying extends PipEvent {
   const PipSetPlaying({required this.playing});
 
   final bool playing;
+}
+
+/// Emitted when a skip button of the Picture-in-Picture window is tapped,
+/// asking to move by [offset], negative for back.
+class PipSkip extends PipEvent {
+  const PipSkip(this.offset);
+
+  final Duration offset;
+}
+
+/// A note from the native side on how the window is doing, such as how long
+/// the video took to come back; for the app's log.
+class PipLog extends PipEvent {
+  const PipLog(this.message);
+
+  final String message;
+
+  @override
+  String toString() => message;
 }

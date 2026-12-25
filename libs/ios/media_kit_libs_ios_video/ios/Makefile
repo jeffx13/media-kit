@@ -27,6 +27,8 @@ Frameworks/*.xcframework: .cache/xcframeworks/libmpv-xcframeworks-ios-universal.
 	mkdir -p Frameworks
 	rm -rf Frameworks/*.xcframework
 	${TAR} ${TAR_WILDCARDS_FLAG} -xvf .cache/xcframeworks/libmpv-xcframeworks-ios-universal.tar.gz --strip-components 1 -C Frameworks
+	# The same mpv with patches, built by tool/libmpv of jeffx13/tabiyomi
+	cp Mpv Frameworks/Mpv.xcframework/ios-arm64/Mpv.framework/Mpv
 	touch Frameworks/*.xcframework
 
 Frameworks/.symlinks: Frameworks/*.xcframework
