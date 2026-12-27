@@ -1,4 +1,5 @@
 import java.io.File
+import java.nio.file.FileSystems
 import java.nio.file.Files
 import java.security.MessageDigest
 
@@ -61,7 +62,11 @@ task downloadDependencies(type: Exec) {
             ["url": "https://github.com/Schnitzel5/libmpv-android-video-build/releases/download/0.39.0/default-arm64-v8a.jar", "md5": "fa551194ff736b0a583e47cbfd852b95", "destination": file("$buildDir/v1.1.5/default-arm64-v8a.jar")],
             ["url": "https://github.com/Schnitzel5/libmpv-android-video-build/releases/download/0.39.0/default-armeabi-v7a.jar", "md5": "12fa59f5f8f402f8f9589f9b5d5499af", "destination": file("$buildDir/v1.1.5/default-armeabi-v7a.jar")],
             ["url": "https://github.com/Schnitzel5/libmpv-android-video-build/releases/download/0.39.0/default-x86_64.jar", "md5": "23509af7af1b6a827dcb6aaf200a1622", "destination": file("$buildDir/v1.1.5/default-x86_64.jar")],
-            ["url": "https://github.com/Schnitzel5/libmpv-android-video-build/releases/download/0.39.0/default-x86.jar", "md5": "663308fd48a2d3da61b1802985db390f", "destination": file("$buildDir/v1.1.5/default-x86.jar")]
+            ["url": "https://github.com/Schnitzel5/libmpv-android-video-build/releases/download/0.39.0/default-x86.jar", "md5": "663308fd48a2d3da61b1802985db390f", "destination": file("$buildDir/v1.1.5/default-x86.jar")],
+            ["url": "https://github.com/media-kit/media-kit-android-helper/releases/download/v1.0.0/mediakitandroidhelper_android_arm64-v8a.jar", "md5": "1ab53ee6fc269136c08290a75366f997", "destination": file("$buildDir/v1.1.5/helper-arm64-v8a.jar")],
+            ["url": "https://github.com/media-kit/media-kit-android-helper/releases/download/v1.0.0/mediakitandroidhelper_android_armeabi-v7a.jar", "md5": "0273720eb60f2ade5271935d2750bf9a", "destination": file("$buildDir/v1.1.5/helper-armeabi-v7a.jar")],
+            ["url": "https://github.com/media-kit/media-kit-android-helper/releases/download/v1.0.0/mediakitandroidhelper_android_x86_64.jar", "md5": "d8ddf3046e0bd4f6d45ec68affa4b796", "destination": file("$buildDir/v1.1.5/helper-x86_64.jar")],
+            ["url": "https://github.com/media-kit/media-kit-android-helper/releases/download/v1.0.0/mediakitandroidhelper_android_x86.jar", "md5": "dcb43bfa2e119176f9e74e09bae49131", "destination": file("$buildDir/v1.1.5/helper-x86.jar")]
         ]
 
         filesToDownload.each { fileInfo ->
@@ -92,6 +97,14 @@ task downloadDependencies(type: Exec) {
             copy {
                 from destFile
                 into outputDir
+            }
+
+            // The helper beside libmpv is laid out for 4 KB pages, which phones with 16 KB pages warn of.
+            if (destFile.name.startsWith("default-")) {
+                def abi = destFile.name - "default-" - ".jar"
+                FileSystems.newFileSystem(new File(outputDir, destFile.name).toPath(), (ClassLoader) null).withCloseable {
+                    Files.delete(it.getPath("lib", abi, "libmediakitandroidhelper.so"))
+                }
             }
         }
 }
